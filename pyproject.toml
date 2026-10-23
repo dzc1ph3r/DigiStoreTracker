@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "digibytes-tracker"
+version = "0.2.0"
+description = "Offline desktop inventory and finance tracker for DigiBytes"
+requires-python = ">=3.11"
+dependencies = ["PySide6>=6.8,<7", "keyring>=25.7,<26"]
+
+[project.scripts]
+digibytes = "digibytes.app:main"
+
+[tool.setuptools.packages.find]
+include = ["digibytes*"]
+
+[tool.setuptools.package-data]
+digibytes = ["assets/*.jpg"]

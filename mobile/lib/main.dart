@@ -1,0 +1,1009 @@
+import 'dart:convert';
+import 'forms.dart';
+import 'supplier_pricing.dart';
+import 'merchant.dart';
+import 'quickdigi/client.dart';
+import 'quickdigi/screen.dart';
+import 'quickdigi/translations.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+
+void main() => runApp(const DigiBytesApp());
+
+class DigiBytesApp extends StatefulWidget {
+  const DigiBytesApp({super.key});
+  @override
+  State<DigiBytesApp> createState() => _DigiBytesState();
+}
+
+class _DigiBytesState extends State<DigiBytesApp> {
+  static const native = MethodChannel('digibytes/native');
+  final messenger = GlobalKey<ScaffoldMessengerState>();
+  final navigator = GlobalKey<NavigatorState>();
+  Map<String, dynamic> data = {};
+  bool busy = false, connected = false;
+  String? error;
+  int page = 0;
+  String search = '';
+  String get currency => data['currency'] as String? ?? 'USD';
+  String get language => data['language'] as String? ?? 'en';
+  List<Map<String, dynamic>> rows(String key) => (data[key] as List? ?? [])
+      .map((e) => Map<String, dynamic>.from(e as Map))
+      .toList();
+  String t(String key, [Map<String, dynamic> values = const {}]) {
+    final translations = data['translations'] as Map? ?? {};
+    var value = language == 'ar'
+        ? translations[key]?.toString() ??
+              supplierArabic[key] ??
+              quickDigiArabic[key] ??
+              key
+        : key;
+    values.forEach(
+      (name, replacement) =>
+          value = value.replaceAll('{$name}', '$replacement'),
+    );
+    return value;
+  }
+
+  String amount(num value, [String? code]) =>
+      '${(value / 100).toStringAsFixed(2)} ${code ?? currency}';
+  String decimal(dynamic value) {
+    final number = value as int;
+    return '${number < 0 ? '-' : ''}${number.abs() ~/ 100}.${(number.abs() % 100).toString().padLeft(2, '0')}';
+  }
+
+  Map<String, String> accounts([String? code]) => {
+    for (final a in rows(
+      'accounts',
+    ).where((a) => code == null || a['currency'] == code))
+      '${a['id']}': '${a['name']} · ${a['currency']}',
+  };
+  void message(String text) =>
+      messenger.currentState?.showSnackBar(SnackBar(content: Text(text)));
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<dynamic> call(
+    String action, [
+    Map<String, dynamic> values = const {},
+  ]) async {
+    final result = await native.invokeMethod<String>(
+      'backend',
+      jsonEncode({'action': action, 'data': values}),
+    );
+    final response = jsonDecode(result!) as Map<String, dynamic>;
+    if (response['ok'] != true) {
+      throw Exception(
+        response['errorKey'] != null
+            ? t(
+                response['errorKey'],
+                Map<String, dynamic>.from(response['errorValues'] as Map),
+              )
+            : t(response['error'].toString()),
+      );
+    }
+    return response['data'];
+  }
+
+  Future<void> load() async {
+    try {
+      final state = Map<String, dynamic>.from(await call('snapshot') as Map);
+      if (mounted) {
+        setState(() {
+          data = state;
+          error = null;
+          connected =
+              state['google_reauth_required'] != true &&
+              (connected || (state['last_sync'] as String? ?? '').isNotEmpty);
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = '$e');
+    }
+  }
+
+  Future<void> run(Future<void> Function() work) async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      await work();
+      await load();
+    } catch (e) {
+      message('$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> mutate(String action, Map<String, dynamic> values) async {
+    await call(action, values);
+    await load();
+  }
+
+  Future<void> form(
+    String title,
+    List<Field> fields,
+    Future<void> Function(Map<String, String>) save, {
+    void Function(String, String, Map<String, TextEditingController>)? change,
+    bool supplierPricing = false,
+    String initialMarkup = '4.00',
+  }) async {
+    await showDialog<void>(
+      context: navigator.currentContext!,
+      barrierDismissible: false,
+      builder: (_) => EntryDialog(
+        title: title,
+        fields: fields,
+        translate: t,
+        save: save,
+        change: change,
+        supplierPricing: supplierPricing,
+        initialMarkup: initialMarkup,
+      ),
+    );
+  }
+
+  Future<bool> confirm(String title, String text) async =>
+      await showDialog<bool>(
+        context: navigator.currentContext!,
+        builder: (context) => AlertDialog(
+          title: Text(t(title)),
+          content: Text(text),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(t('Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(t('Save')),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+
+  Future<void> product([Map<String, dynamic>? existing]) async {
+    final p = existing;
+    await form(
+      t(p == null ? 'Add product' : 'Edit product'),
+      [
+        Field('name', 'Name', p?['name'] ?? ''),
+        Field('category', 'Category', p?['category'] ?? ''),
+        Field(
+          'price',
+          'Unit sale price',
+          p == null ? '0.00' : decimal(p['price']),
+          null,
+          false,
+          true,
+        ),
+        Field(
+          'cost',
+          'Unit cost',
+          p == null ? '0.00' : decimal(p['cost']),
+          null,
+          false,
+          true,
+        ),
+        if (p == null)
+          const Field('stock', 'Opening stock', '0', null, false, true),
+        Field(
+          'information',
+          'Product information',
+          p?['information'] ?? '',
+          null,
+          true,
+        ),
+        Field(
+          'purchase_instructions',
+          'How to purchase',
+          p?['purchase_instructions'] ?? '',
+          null,
+          true,
+        ),
+      ],
+      (v) => mutate('save_product', {
+        ...v,
+        'currency': currency,
+        if (p != null) 'id': p['id'],
+      }),
+      supplierPricing: (p?['currency'] ?? currency) == 'USD',
+      initialMarkup: p == null
+          ? '4.00'
+          : decimal(p['price'] >= p['cost'] ? p['price'] - p['cost'] : 0),
+    );
+  }
+
+  Future<void> balance(Map<String, dynamic> account) =>
+      form(t('Edit balance'), [
+        Field(
+          'amount',
+          'Actual balance',
+          decimal(account['balance']),
+          null,
+          false,
+          true,
+        ),
+        Field('note', 'Reason', t('Balance adjustment')),
+      ], (v) => mutate('balance', {...v, 'account': account['id']}));
+  Future<void> expense() {
+    final choices = accounts(currency);
+    return form(
+      '${t('Add expense')} · $currency',
+      [
+        const Field('note', 'Description'),
+        const Field('amount', 'Amount', '', null, false, true),
+        Field('account', 'Pay from', choices.keys.first, choices),
+      ],
+      (v) => mutate('expense', {...v, 'account': int.parse(v['account']!)}),
+    );
+  }
+
+  Future<void> sale() async {
+    final products = rows('products')
+        .where((p) => p['currency'] == currency && (p['stock'] as int) > 0)
+        .toList();
+    if (products.isEmpty) {
+      message(
+        t('Add or restock a product in this currency before recording a sale.'),
+      );
+      return;
+    }
+    final choices = {
+      for (final p in products) '${p['id']}': '${p['name']} · ${p['stock']}',
+    };
+    final wallets = accounts(currency);
+    await form(
+      '${t('Record sale')} · $currency',
+      [
+        Field('product', 'Product', choices.keys.first, choices),
+        const Field('quantity', 'Quantity', '1', null, false, true),
+        Field(
+          'price',
+          'Unit sale price',
+          decimal(products.first['price']),
+          null,
+          false,
+          true,
+        ),
+        Field('account', 'Receive into', wallets.keys.first, wallets),
+        const Field('fee', 'Payment fee', '0', null, false, true),
+        const Field('note', 'Customer / note'),
+      ],
+      (v) => mutate('sale', {
+        ...v,
+        'product': int.parse(v['product']!),
+        'account': int.parse(v['account']!),
+      }),
+      change: (key, value, controls) {
+        if (key == 'product') {
+          controls['price']!.text = decimal(
+            products.firstWhere((p) => '${p['id']}' == value)['price'],
+          );
+        }
+      },
+    );
+  }
+
+  Future<void> restock(Map<String, dynamic> p) {
+    final wallets = accounts(p['currency']);
+    return form(
+      t('Restock {name}', {'name': p['name']}),
+      [
+        const Field('quantity', 'Quantity', '1', null, false, true),
+        Field(
+          'cost',
+          'Unit purchase cost',
+          decimal(p['cost']),
+          null,
+          false,
+          true,
+        ),
+        Field('account', 'Pay from', wallets.keys.first, wallets),
+      ],
+      (v) => mutate('restock', {
+        ...v,
+        'product': p['id'],
+        'account': int.parse(v['account']!),
+      }),
+    );
+  }
+
+  Future<void> transfer() {
+    final choices = accounts();
+    return form(
+      t('Transfer / exchange'),
+      [
+        Field('source', 'From', choices.keys.first, choices),
+        Field('destination', 'To', choices.keys.elementAt(1), choices),
+        const Field(
+          'amount',
+          'Amount sent (source currency)',
+          '',
+          null,
+          false,
+          true,
+        ),
+        const Field('fee', 'Fee (source currency)', '0', null, false, true),
+        const Field(
+          'received',
+          'Amount received (destination currency)',
+          '',
+          null,
+          false,
+          true,
+        ),
+      ],
+      (v) => mutate('transfer', {
+        ...v,
+        'source': int.parse(v['source']!),
+        'destination': int.parse(v['destination']!),
+        'received': v['received']!.isEmpty ? null : v['received'],
+      }),
+    );
+  }
+
+  Future<void> importFile(bool sql) => run(() async {
+    final path = await native.invokeMethod<String>('pickFile', {
+      'extension': sql ? 'sql' : 'csv',
+    });
+    if (path == null) return;
+    final preview = Map<String, dynamic>.from(
+      await call(sql ? 'inspect_sql' : 'preview_csv', {
+            'path': path,
+            'currency': currency,
+          })
+          as Map,
+    );
+    if (!sql && (preview['issues'] as List).isNotEmpty) {
+      throw Exception(
+        (preview['issues'] as List)
+            .map(
+              (i) => t('Row {row}: {message}', {
+                'row': i['line'],
+                'message': t(i['message']),
+              }),
+            )
+            .join('\n'),
+      );
+    }
+    final text = sql
+        ? '${t('Products')}: ${preview['products']}\n${t('Accounts')}: ${preview['accounts']}\n${t('Activity')}: ${preview['transactions']}\n\n${t('This replaces your current store. A recovery backup is created first. You will need to sign in to Google again.')}'
+        : '${t('Products')}: ${(preview['rows'] as List).length}\n${t('Supplier price becomes unit cost. Reseller price becomes sale price. Existing products are skipped.')}';
+    if (!await confirm(
+      sql ? 'Replace current store?' : 'Import products',
+      text,
+    )) {
+      return;
+    }
+    await call(sql ? 'import_sql' : 'import_csv', {
+      'path': path,
+      'digest': preview['digest'],
+      'currency': currency,
+    });
+    if (sql) connected = false;
+    message(t('Saved successfully'));
+  });
+  Future<void> exportFile(bool sql) => run(() async {
+    final result = await call(sql ? 'export_sql' : 'export_csv') as Map;
+    final saved = await native.invokeMethod<bool>('saveFile', {
+      'path': result['path'],
+    });
+    if (saved == true) {
+      message(t(sql ? 'SQL backup exported' : 'CSV reports saved'));
+    }
+  });
+  Future<void> authorize({bool newAccount = false}) async {
+    final token = await native.invokeMethod<String>('authorizeGoogle', {
+      'selectAccount': newAccount,
+    });
+    if (token == null || token.isEmpty) {
+      throw Exception(t('Connect your Google account first.'));
+    }
+    await call('google_authorized', {'new_account': newAccount});
+    connected = true;
+  }
+
+  Future<void> signIn() => run(() async {
+    await authorize(newAccount: true);
+    message(t('Google connected. Ready to sync.'));
+  });
+  Future<void> sync() => run(() async {
+    final token = await native.invokeMethod<String>('authorizeGoogle', {
+      'selectAccount': !connected,
+    });
+    if (token == null || token.isEmpty) {
+      throw Exception(t('Connect your Google account first.'));
+    }
+    await call('google_authorized', {'new_account': false});
+    connected = true;
+    await call('google_publish', {'access_token': token});
+    message(t('Google Sheets synced'));
+  });
+  Future<void> openSheet() => run(() async {
+    final result = await call('open_sheet') as Map;
+    await native.invokeMethod<void>('openUrl', {'url': result['url']});
+  });
+
+  Future<void> openSupplier() async {
+    await navigator.currentState!.push<void>(
+      MaterialPageRoute(
+        builder: (_) => QuickDigiScreen(
+          translate: t,
+          addToInventory: (SupplierProduct product, String price) =>
+              mutate('save_product', {
+                'name': product.name,
+                'category': 'QuickDigi',
+                'price': price,
+                'cost': formatPriceCents(product.cost),
+                'currency': 'USD',
+                'stock': '0',
+                'information':
+                    '${product.description}\nQuickDigi: ${product.id}',
+                'purchase_instructions': product.instructions,
+              }),
+        ),
+      ),
+    );
+    await load();
+  }
+
+  Widget card(Widget child) => Card(
+    child: Padding(padding: const EdgeInsets.all(18), child: child),
+  );
+  Widget action(String text, IconData icon, VoidCallback callback) =>
+      OutlinedButton.icon(
+        onPressed: busy ? null : callback,
+        icon: Icon(icon, size: 18),
+        label: Text(t(text)),
+      );
+  Widget empty(String text) => Padding(
+    padding: const EdgeInsets.all(32),
+    child: Center(child: Text(t(text), textAlign: TextAlign.center)),
+  );
+  Widget stat(String title, dynamic value, IconData icon) => card(
+    Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, color: const Color(0xffbda4ff)),
+        const SizedBox(height: 12),
+        Text(t(title), style: const TextStyle(color: Colors.white60)),
+        const SizedBox(height: 8),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: AlignmentDirectional.centerStart,
+          child: Text(
+            amount(value as num),
+            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+          ),
+        ),
+      ],
+    ),
+  );
+  Widget overview() {
+    final totals = (data['summary'] as Map)[currency] as Map;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          t('Your store, at a glance.'),
+          style: const TextStyle(fontSize: 25, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 18),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            action('Record sale', Icons.add, sale),
+            action('Add product', Icons.inventory_2_outlined, product),
+            action('Add expense', Icons.payments_outlined, expense),
+          ],
+        ),
+        const SizedBox(height: 12),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final count = constraints.maxWidth > 650 ? 4 : 2;
+            final width = (constraints.maxWidth - (count - 1) * 8) / count;
+            return Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final child in [
+                  stat(
+                    'Available balance',
+                    totals['balance'],
+                    Icons.account_balance_wallet_outlined,
+                  ),
+                  stat(
+                    'Sales revenue',
+                    totals['revenue'],
+                    Icons.receipt_long_outlined,
+                  ),
+                  stat('Net profit', totals['profit'], Icons.trending_up),
+                  stat('Total spent', totals['spent'], Icons.south_west),
+                ])
+                  SizedBox(width: width, child: child),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 12),
+        rateCard(),
+        const SizedBox(height: 16),
+        Text(
+          t('Stock needs attention'),
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+        ),
+        for (final p in rows('products').where(
+          (p) =>
+              p['currency'] == currency &&
+              (p['stock'] as int) <= (p['low_stock'] as int),
+        ))
+          card(
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(p['name']),
+              subtitle: Text('${t('Stock')}: ${p['stock']}'),
+              trailing: const Icon(Icons.add_box_outlined),
+              onTap: () => restock(p),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget rateCard() {
+    final rate = data['rate'] as Map?;
+    return card(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            t('Parallel USDT/DZD'),
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            rate == null
+                ? t('Rate unavailable. Refresh online to see DZD estimates.')
+                : '1 USD ≈ ${rate['rate']} DZD · ${t(rate['stale'] == true ? 'Stale quote' : 'Current quote')}',
+          ),
+          if (rate != null)
+            Text(
+              '${rate['updated_at']} · UTC',
+              style: const TextStyle(color: Colors.white54, fontSize: 12),
+            ),
+          if (data['estimated_dzd_total'] != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                '${t('Estimated total in DZD')}: ${amount(data['estimated_dzd_total'], 'DZD')}',
+              ),
+            ),
+          Text(
+            t(
+              'USD uses a 1:1 USDT proxy. PayPal cash-out rates may differ. Balances are unchanged.',
+            ),
+            style: const TextStyle(color: Colors.white54, fontSize: 12),
+          ),
+          TextButton.icon(
+            onPressed: busy
+                ? null
+                : () => run(() async {
+                    await call('refresh_rate');
+                  }),
+            icon: const Icon(Icons.refresh),
+            label: Text(t('Refresh rate')),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget inventory() {
+    final products = rows('products')
+        .where(
+          (p) =>
+              p['currency'] == currency &&
+              '${p['name']} ${p['category']} ${p['information']} ${p['purchase_instructions']}'
+                  .toLowerCase()
+                  .contains(search.toLowerCase()),
+        )
+        .toList();
+    return Column(
+      children: [
+        Wrap(
+          spacing: 8,
+          children: [
+            action('Add product', Icons.add, product),
+            action(
+              'Import CSV',
+              Icons.file_open_outlined,
+              () => importFile(false),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          decoration: InputDecoration(
+            prefixIcon: const Icon(Icons.search),
+            hintText: t('Search products, categories, or notes…'),
+          ),
+          onChanged: (value) => setState(() => search = value),
+        ),
+        if (products.isEmpty) empty('Add your first product'),
+        for (final p in products)
+          card(
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        p['name'],
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    Text(amount(p['price'])),
+                  ],
+                ),
+                Text(
+                  '${t('Stock')}: ${p['stock']} · ${t('Unit cost')}: ${amount(p['cost'])}',
+                  style: const TextStyle(color: Colors.white60),
+                ),
+                if ('${p['information']}'.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Text(p['information']),
+                  ),
+                if ('${p['purchase_instructions']}'.isNotEmpty)
+                  Text(
+                    '${t('How to purchase')}: ${p['purchase_instructions']}',
+                  ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    action(
+                      'Edit selected',
+                      Icons.edit_outlined,
+                      () => product(p),
+                    ),
+                    action(
+                      'Restock selected',
+                      Icons.add_box_outlined,
+                      () => restock(p),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget sales() => Column(
+    children: [
+      Wrap(
+        spacing: 8,
+        children: [
+          action('Record sale', Icons.add, sale),
+          action('Add expense', Icons.payments_outlined, expense),
+        ],
+      ),
+      const SizedBox(height: 14),
+      ...journal(),
+    ],
+  );
+  List<Widget> journal() {
+    final transactions = rows(
+      'transactions',
+    ).where((item) => item['currency'] == currency).toList();
+    return transactions.isEmpty
+        ? [empty('Your sales, purchases, and transfers will appear here.')]
+        : transactions
+              .map(
+                (item) => card(
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              t(item['kind']),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          Text(amount(item['amount'])),
+                        ],
+                      ),
+                      Text(
+                        '${item['created']} · ${item['account']}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Colors.white54,
+                        ),
+                      ),
+                      if ((item['fee'] as int) > 0)
+                        Text('${t('Fee')}: ${amount(item['fee'])}'),
+                      if ('${item['note']}'.isNotEmpty ||
+                          item['product'] != null)
+                        Text('${item['note'] ?? ''} ${item['product'] ?? ''}'),
+                    ],
+                  ),
+                ),
+              )
+              .toList();
+  }
+
+  Widget wallets() => Column(
+    children: [
+      action('Transfer / exchange', Icons.swap_horiz, transfer),
+      const SizedBox(height: 12),
+      rateCard(),
+      for (final account in rows('accounts'))
+        card(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                t(account['name']),
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              TextButton(
+                onPressed: busy ? null : () => balance(account),
+                child: Text(
+                  amount(account['balance'], account['currency']),
+                  style: const TextStyle(fontSize: 25),
+                ),
+              ),
+              if (account['currency'] == 'USD')
+                Text(
+                  account['estimated_dzd'] == null
+                      ? t('DZD estimate unavailable')
+                      : '≈ ${amount(account['estimated_dzd'], 'DZD')}',
+                  style: const TextStyle(color: Colors.white60),
+                ),
+              action(
+                'Edit balance',
+                Icons.edit_outlined,
+                () => balance(account),
+              ),
+            ],
+          ),
+        ),
+    ],
+  );
+  Widget settings() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      ReceivingDetailsCard(translate: t, notify: message),
+      action('QuickDigi supplier', Icons.storefront_outlined, openSupplier),
+      card(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              t('Google Sheets'),
+              style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+            ),
+            Text(
+              t(
+                'Publish a read-only mirror of both currencies. Edits in Sheets are overwritten, not imported.',
+              ),
+            ),
+            Text(
+              t(connected ? 'Connected' : 'Not connected'),
+              style: const TextStyle(color: Color(0xffbda4ff)),
+            ),
+            Wrap(
+              spacing: 8,
+              children: [
+                action('Sign in with Google', Icons.login, signIn),
+                action('Sync now', Icons.sync, sync),
+                action('Open spreadsheet', Icons.open_in_new, openSheet),
+              ],
+            ),
+            Text(
+              t('Last sync: {time}', {
+                'time': data['last_sync'] == ''
+                    ? t('Never')
+                    : data['last_sync'],
+              }),
+            ),
+          ],
+        ),
+      ),
+      card(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              t('Local data & backups'),
+              style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+            ),
+            Text(
+              t(
+                'Move your complete store to another device with a SQL export. Google sign-in credentials are not included.',
+              ),
+            ),
+            Wrap(
+              spacing: 8,
+              children: [
+                action(
+                  'Export all data (.sql)',
+                  Icons.download,
+                  () => exportFile(true),
+                ),
+                action(
+                  'Import data (.sql)',
+                  Icons.upload,
+                  () => importFile(true),
+                ),
+                action(
+                  'Export CSV',
+                  Icons.table_chart_outlined,
+                  () => exportFile(false),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    const names = ['Overview', 'Inventory', 'Sales', 'Accounts', 'Settings'];
+    return MaterialApp(
+      navigatorKey: navigator,
+      scaffoldMessengerKey: messenger,
+      debugShowCheckedModeBanner: false,
+      title: 'DigiBytes',
+      locale: Locale(language),
+      supportedLocales: const [Locale('en'), Locale('ar')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      theme: ThemeData(
+        useMaterial3: true,
+        brightness: Brightness.dark,
+        scaffoldBackgroundColor: const Color(0xff181818),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xffa88bfa),
+          brightness: Brightness.dark,
+          surface: const Color(0xff252525),
+        ),
+        inputDecorationTheme: const InputDecorationTheme(
+          border: OutlineInputBorder(),
+        ),
+        cardTheme: const CardThemeData(
+          margin: EdgeInsets.symmetric(vertical: 7),
+          color: Color(0xff252525),
+        ),
+        appBarTheme: const AppBarTheme(backgroundColor: Color(0xff181818)),
+      ),
+      home: Scaffold(
+        appBar: AppBar(
+          title: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: Image.asset('assets/icon.jpg', width: 28, height: 28),
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text('DigiBytes', overflow: TextOverflow.ellipsis),
+              ),
+            ],
+          ),
+          actions: [
+            DropdownButton<String>(
+              value: currency,
+              underline: const SizedBox.shrink(),
+              items: [
+                'USD',
+                'DZD',
+              ].map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+              onChanged: busy
+                  ? null
+                  : (value) => run(
+                      () => mutate('setting', {
+                        'key': 'currency',
+                        'value': value,
+                      }),
+                    ),
+            ),
+            IconButton(
+              tooltip: t('Language'),
+              icon: const Icon(Icons.language),
+              onPressed: busy
+                  ? null
+                  : () => run(
+                      () => mutate('setting', {
+                        'key': 'language',
+                        'value': language == 'en' ? 'ar' : 'en',
+                      }),
+                    ),
+            ),
+          ],
+          bottom: busy
+              ? const PreferredSize(
+                  preferredSize: Size.fromHeight(3),
+                  child: LinearProgressIndicator(minHeight: 3),
+                )
+              : null,
+        ),
+        body: data.isEmpty
+            ? Center(
+                child: error == null
+                    ? const CircularProgressIndicator()
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(error!),
+                          TextButton(
+                            onPressed: load,
+                            child: const Text('Retry'),
+                          ),
+                        ],
+                      ),
+              )
+            : AbsorbPointer(
+                absorbing: busy,
+                child: RefreshIndicator(
+                  onRefresh: load,
+                  child: ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      [overview, inventory, sales, wallets, settings][page](),
+                      const SizedBox(height: 30),
+                    ],
+                  ),
+                ),
+              ),
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: page,
+          onDestinationSelected: busy
+              ? null
+              : (index) => setState(() {
+                  page = index;
+                  search = '';
+                }),
+          destinations: [
+            for (var i = 0; i < names.length; i++)
+              NavigationDestination(
+                icon: Icon(
+                  [
+                    Icons.dashboard_outlined,
+                    Icons.inventory_2_outlined,
+                    Icons.receipt_long_outlined,
+                    Icons.account_balance_wallet_outlined,
+                    Icons.settings_outlined,
+                  ][i],
+                ),
+                label: t(names[i]),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
