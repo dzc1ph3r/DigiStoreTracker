@@ -1,4 +1,4 @@
-"""Read-only QuickDigi authentication and desktop credential storage.
+"""QuickDigi authentication, HTTP requests, and desktop credential storage.
 
 The supplier contract is documented in mobile/quickdigi-api-docs.html.
 Never include credentials or arbitrary upstream error bodies in exceptions.
@@ -6,6 +6,9 @@ Never include credentials or arbitrary upstream error bodies in exceptions.
 
 import json
 import re
+import threading
+import time
+from collections import deque
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -61,9 +64,20 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def balance_http(key):
-    request = Request('https://api.quickdigi.store/api/v1/balance',
-                      headers={'X-API-Key': key, 'Accept': 'application/json'})
+def api_http(method, path, key=None, body=None, identity=None):
+    if not path.startswith('/') or path.startswith('//') or '#' in path:
+        raise SupplierError('Invalid QuickDigi request path.')
+    base = 'https://api.quickdigi.store'
+    url = base + (path if path == '/health/ready' else '/api/v1' + path)
+    headers = {'Accept': 'application/json'}
+    if key is not None:
+        headers['X-API-Key'] = key
+    if identity:
+        headers['Idempotency-Key'] = identity
+    if body is not None:
+        headers['Content-Type'] = 'application/json'
+    request = Request(url, data=None if body is None else body.encode('utf-8'),
+                      headers=headers, method=method)
     try:
         try:
             response = build_opener(NoRedirect()).open(request, timeout=20)
@@ -71,9 +85,9 @@ def balance_http(key):
             response = exc
         with response:
             status = response.code
-            raw = response.read(1024 * 1024 + 1)
+            raw = response.read(4 * 1024 * 1024 + 1)
             request_id = response.headers.get('x-request-id')
-        if len(raw) > 1024 * 1024:
+        if len(raw) > 4 * 1024 * 1024:
             raise SupplierError('QuickDigi response is too large.')
         try:
             body = json.loads(raw)
@@ -88,17 +102,52 @@ def balance_http(key):
         raise SupplierError('Cannot reach QuickDigi. Check your internet connection and try again.') from None
 
 
+def balance_http(key):
+    return api_http('GET', '/balance', key)
+
+
 class QuickDigiClient:
-    def __init__(self, transport=balance_http):
+    def __init__(self, transport=balance_http, *, api_transport=api_http):
         self.transport = transport
+        self.api_transport = api_transport
+        self.requests = deque()
+        self.blocked_until = 0
+        self.lock = threading.Lock()
+
+    def _budget(self):
+        with self.lock:
+            now = time.monotonic()
+            while self.requests and self.requests[0] < now - 60:
+                self.requests.popleft()
+            if now < self.blocked_until or len(self.requests) >= 55:
+                raise SupplierError('QuickDigi rate limit reached. Wait at least one minute before refreshing.')
+            self.requests.append(now)
 
     def balance(self, value):
         key = normalize_key(value)
+        self._budget()
         status, body, header_id = self.transport(key)
+        body = self._response(key, status, body, header_id)
+        if (not isinstance(body, dict) or body.get('currency') != 'USDT'
+                or any(not isinstance(body.get(field), str)
+                       or not re.fullmatch(r'\d+\.\d{8}', body[field])
+                       for field in ('available_usdt', 'reserved_usdt'))):
+            raise SupplierError('QuickDigi returned an invalid wallet balance.')
+        return {field: body[field] for field in ('available_usdt', 'reserved_usdt')}
+
+    def request(self, key, method, path, body=None, identity=None):
+        key = normalize_key(key) if key is not None else None
+        self._budget()
+        status, value, request_id = self.api_transport(method, path, key, body, identity)
+        return self._response(key, status, value, request_id)
+
+    def _response(self, key, status, body, header_id):
         if not 200 <= status < 300:
+            if status == 429:
+                self.blocked_until = time.monotonic() + 61
             error = body.get('error') if isinstance(body, dict) else None
             raw_id = error.get('request_id', header_id) if isinstance(error, dict) else header_id
-            request_id = (raw_id if isinstance(raw_id, str) and key not in raw_id
+            request_id = (raw_id if isinstance(raw_id, str) and (key is None or key not in raw_id)
                           and re.fullmatch(r'[a-zA-Z0-9_.:-]{1,120}', raw_id) else None)
             message = {401: REJECTED, 403: DENIED,
                        429: 'QuickDigi rate limit reached. Wait at least one minute before refreshing.'}.get(
@@ -106,12 +155,9 @@ class QuickDigiClient:
             if '{status}' in message:
                 message = message.format(status=status)
             raise SupplierError(message, status=status, request_id=request_id)
-        if (not isinstance(body, dict) or body.get('currency') != 'USDT'
-                or any(not isinstance(body.get(field), str)
-                       or not re.fullmatch(r'\d+\.\d{8}', body[field])
-                       for field in ('available_usdt', 'reserved_usdt'))):
-            raise SupplierError('QuickDigi returned an invalid wallet balance.')
-        return {field: body[field] for field in ('available_usdt', 'reserved_usdt')}
+        if not isinstance(body, dict):
+            raise SupplierError('QuickDigi returned an invalid response.')
+        return body
 
 
 class SupplierCredentials:

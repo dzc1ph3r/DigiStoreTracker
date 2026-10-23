@@ -5,7 +5,7 @@ import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = ('__init__.py', 'store.py', 'rates.py', 'sql_backup.py', 'product_csv.py',
-           'i18n.py', 'google_sync.py', 'platform_paths.py', 'mobile_bridge.py')
+           'i18n.py', 'supplier_translations.py', 'google_sync.py', 'platform_paths.py', 'mobile_bridge.py')
 
 
 def stage(destination=None):

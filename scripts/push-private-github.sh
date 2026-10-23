@@ -33,10 +33,14 @@ fi
 # Verify privacy again immediately before attaching the remote and pushing.
 [[ "$(gh api "repos/$repository" --jq .private)" == true ]] || exit 1
 if git -C "$checkout" remote get-url origin >/dev/null 2>&1; then
-    echo 'Stopped: this checkout already has an origin remote. Inspect it before retrying.' >&2
-    exit 1
+    existing_origin="$(git -C "$checkout" remote get-url origin)"
+    if [[ "$existing_origin" != "https://github.com/$repository.git" && "$existing_origin" != "git@github.com:$repository.git" ]]; then
+        echo 'Stopped: origin does not match the requested repository.' >&2
+        exit 1
+    fi
+else
+    git -C "$checkout" remote add origin "https://github.com/$repository.git"
 fi
-git -C "$checkout" remote add origin "https://github.com/$repository.git"
 # Use gh's credential helper for this push without changing global Git settings.
 git -C "$checkout" -c credential.helper= -c 'credential.helper=!gh auth git-credential' push --set-upstream origin main
 [[ "$(gh api "repos/$repository" --jq .private)" == true ]] || exit 1

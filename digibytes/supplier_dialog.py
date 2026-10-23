@@ -5,18 +5,19 @@ import threading
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLineEdit, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLineEdit, QPushButton, QVBoxLayout
 
 from .forms import label
 from .quickdigi import QuickDigiClient, SupplierCredentials, SupplierError, normalize_key
 
 
 class SupplierDialog(QDialog):
-    def __init__(self, parent, *, client=None, credentials=None):
+    def __init__(self, parent, *, client=None, credentials=None, journal=None):
         super().__init__(parent)
         self.t = parent.t
         self.client = client or QuickDigiClient()
         self.credentials = credentials or SupplierCredentials()
+        self.journal = journal
         self.operation_pending = False
         self.blocked_until = 0
         self.results = queue.Queue()
@@ -39,6 +40,9 @@ class SupplierDialog(QDialog):
         self.key.setMaxLength(8192)
         caption.setBuddy(self.key)
         layout.addWidget(self.key)
+        self.same_account = QCheckBox(self.t('This key belongs to the same QuickDigi account as my saved operations.'))
+        self.same_account.setVisible(journal is not None and bool(journal.records()))
+        layout.addWidget(self.same_account)
         layout.addWidget(label(self.t('The key is checked before saving in the system credential store. It is excluded from SQL and CSV exports.'), 'muted', True))
         self.state = label(self.t('Connect a key or check your saved connection.'), 'muted', True)
         layout.addWidget(self.state)
@@ -102,6 +106,10 @@ class SupplierDialog(QDialog):
     def connect_key(self):
         # Snapshot text on the UI thread; no widget access from workers.
         value = self.key.text()
+        if self.journal is not None and self.journal.records() and not self.same_account.isChecked():
+            self.error.setText(self.t('Confirm the same QuickDigi account before changing keys.'))
+            self.error.show()
+            return
 
         def connect():
             canonical = normalize_key(value)

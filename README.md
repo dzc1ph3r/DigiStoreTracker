@@ -58,9 +58,10 @@ backups. See [Android build and Google setup](mobile/README.md) for prerequisite
 APK commands, release signing and device migration. Android is the first mobile
 target; iPhone support is not implemented.
 
-## QuickDigi connection on Windows and Linux
+## QuickDigi supplier on Windows and Linux
 
-Open **Settings → QuickDigi supplier → Connect QuickDigi**. In the private
+Open **Settings → QuickDigi supplier → Open supplier workspace**, then
+**Connect QuickDigi**. In the private
 @QuickDigiBot API panel, use **Copy API Key** and paste the complete secret into
 the masked field. Copied `X-API-Key:` labels, matching quotes, and invisible text
 direction marks are cleaned automatically. Public key IDs and incomplete keys
@@ -80,10 +81,63 @@ included in SQL/CSV exports; enter them again when moving devices.
 HTTP 401 means the supplier rejected the credential: copy an active full secret
 or regenerate it if lost/revoked. HTTP 403 requires checking API permissions and
 account status. Errors include a sanitized request ID for supplier support.
-This desktop integration checks authentication and wallet balances; supplier
-catalog purchases, order recovery, and delivery remain Android features. It does
-not transfer funds to Binance or a wallet. Rebuild Windows with the command above;
-Linux users should reinstall `requirements.txt` before restarting the app.
+
+### Catalogue, resale margins and buying
+
+Use **Refresh supplier** to load the paginated catalogue and wallet. Search by
+name or description. Each product starts with a **$4 margin per unit**; increase
+it and choose **Save product margin** for more expensive products. A $2.50
+supplier price with a $4 margin displays a $6.50 resale price. This is a 1:1
+USDT/USD tracking estimate before fees, not a guaranteed exchange rate.
+**Add to inventory** creates a USD product with zero owned stock; it never treats
+the supplier's stock as yours or overwrites an existing inventory product.
+
+Choose **Review purchase**, enter quantity and a unique customer payment or stock
+purchase reference, review the debit/resale totals, authorize the supplier debit,
+and confirm. The app checks a fresh quote and purchasing readiness before sending
+the supplier cost without your resale markup. A changed price or fingerprint
+requires a fresh review. Current automatic purchases must total **strictly below
+15 USDT**, within the returned quantity and stock limits. Acceptance is not delivery.
+
+**Orders & deposits** shows saved operations. **Refresh operation** reads an
+accepted operation; **Recover saved request** replays the exact original body
+and idempotency key after an uncertain outcome. Original requests are durably
+committed to a separate SQLite journal before sending. Pending, failed or review
+states do not prove a refund or authorize a replacement purchase. Delivery uses
+complete opaque units: copy or export a unit as exact UTF-8, then share it privately.
+Delivery secrets are not saved to the journal. Fulfilment and customer payment
+verification remain separate; record actual sales/expenses in the main ledger.
+
+### USDT deposits and profits
+
+In **Wallet & deposits**, choose **Deposit USDT** to read current provider methods
+and limits and request BEP20/BSC or Binance Pay instructions. The server validates
+the selected method and amount. A deposit request creates instructions only;
+send the **exact returned amount** to the returned receiver/network using your
+wallet. The app hides expired or non-payable instructions. **Read active deposit**
+also reads requests made through Telegram. Refresh status and wallet after
+verification; creating instructions does not credit funds, and monitoring delays
+are not a reason to send again. Unknown deposit requests must be recovered before
+creating another. Deposits fund the supplier wallet, not your receiving account.
+
+The supplied QuickDigi API documents **no withdrawal endpoint**. Your markup is
+collected with customer payments in your Binance or BEP20 receiving account,
+whose copyable details appear on this tab. Withdraw/transfer using that service's
+own app. DigiBytes does not sign transfers, verify customer payments automatically,
+or represent expected margins as received profits.
+
+For device migration, export **both the main SQL data and the supplier journal**
+using **Export supplier journal**. The separate `quickdigi.sqlite3` journal stays
+intact across main SQL restores. Import merges validated identities without
+submitting purchases or replacing current records. Only import a journal from
+the same QuickDigi account, and reconnect with a key for that account; API key
+rotation also requires confirming the same account. Never erase uncertain orders
+to retry with a new identity. Journal backups exclude API keys and delivery units.
+
+Rebuild Windows with the command above; Linux users should reinstall
+`requirements.txt` before restarting. Tests use mocked API responses; live
+supplier acceptance, payment monitoring and Windows credential dialogs require
+verification on the target device. No paid requests are run by the test suite.
 
 ## Interface & Arabic support
 

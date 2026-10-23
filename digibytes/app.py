@@ -27,7 +27,7 @@ from .icons import icon
 from .import_dialog import ImportDialog
 from .rates import CONVERTED_PLATFORMS, RATE_URL, SOURCE, fetch_rate
 from .store import Store, data_directory
-from .supplier_dialog import SupplierDialog
+from .supplier_workspace import SupplierWorkspace
 from .theme import ACCENT, STYLES, apply_palette
 
 
@@ -825,8 +825,8 @@ class App(QMainWindow):
             + '     Ctrl+R · ' + self.t('Sync now'), 'muted'))
         _, supplier = card(self.body)
         self.section_heading(supplier, 'QuickDigi supplier')
-        supplier.addWidget(label(self.t('Connect your private supplier key and check your USDT wallet.'), 'muted', True))
-        self.actions([('Connect QuickDigi', self.supplier_dialog, 'globe')], supplier)
+        supplier.addWidget(label(self.t('Browse products, set resale margins, buy from QuickDigi, and fund your supplier wallet.'), 'muted', True))
+        self.actions([('Open supplier workspace', self.supplier_dialog, 'globe')], supplier)
         _, cloud = card(self.body)
         row = QHBoxLayout()
         row.addWidget(label(self.t('Google Sheets'), 'sectionTitle'), 1)
@@ -880,7 +880,7 @@ class App(QMainWindow):
                 legacy.addWidget(label(account['name'] + ' · ' + self.fmt(account['balance'], 'DZD')))
 
     def supplier_dialog(self):
-        return SupplierDialog(self)
+        return SupplierWorkspace(self)
 
     def set_busy(self, busy):
         self.busy = busy

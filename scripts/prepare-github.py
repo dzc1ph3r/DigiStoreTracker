@@ -15,9 +15,11 @@ SKIP_DIRS = {'.git', '.agents', '.codex', '.aws', '.openai', '.vercel', '.idea',
              '.dart_tool', '.gradle', '.cxx', 'build', 'dist', '__pycache__',
              'node_modules', '.sites-runtime', '.venv', '.venv-windows'}
 SKIP_NAMES = {'local.properties', 'key.properties', 'google-client.json',
-              'google-token.json', 'token.json', '.flutter-plugins-dependencies'}
+              'google-token.json', 'token.json', '.flutter-plugins-dependencies',
+              'error.jpg', 'quickdigi-api-docs.html'}
 SECRET = re.compile(rb'GOCSPX-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|'
-                    rb'github_pat_[A-Za-z0-9_]{40,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----')
+                    rb'github_pat_[A-Za-z0-9_]{40,}|qd_rk_[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}|'
+                    rb'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----')
 
 
 def allowed(relative):
@@ -27,6 +29,9 @@ def allowed(relative):
     if name in SKIP_NAMES or name.startswith(('.env', 'client_secret')):
         return False
     if re.fullmatch(r'ss\d+\.png', name):
+        return False
+    if (name.startswith(('quickdigi-orders', 'quickdigi-journal', 'delivery-'))
+            or name.endswith(('.key', '.pem'))):
         return False
     if name.endswith(('.pyc', '.pyo', '.sql', '.db', '.sqlite', '.jks', '.keystore', '.zip', '.log', '.iml')):
         return False

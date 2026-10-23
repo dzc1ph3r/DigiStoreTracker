@@ -246,6 +246,11 @@ AR = {
 }
 
 
+from .supplier_translations import AR as SUPPLIER_AR
+
+AR.update(SUPPLIER_AR)
+
+
 def tr(language, text, **values):
     translated = AR.get(text, text) if language == 'ar' else text
     return translated.format(**values) if values else translated
