@@ -450,8 +450,12 @@ The script defaults to your authenticated account's `DigiStoreTracker` repositor
 It creates a private repository if missing, refuses an existing public repository,
 and pushes without force. It prepares a clean committed checkout under
 `dist/github/` because some workspaces expose read-only Git metadata. Existing
-remote history is preserved: an unrelated branch will reject the push rather than
-be replaced. To prepare the checkout and a portable Git bundle without internet:
+remote history is preserved: the script fetches and merges remote `main` before
+pushing, including independently initialized source snapshots. If changes
+conflict, it stops without pushing and leaves the merge available for review.
+Resolve the listed files in the prepared checkout, stage them and commit the
+merge, then rerun the script. It never force-pushes. To prepare the checkout and
+a portable Git bundle without internet:
 
 ```bash
 python3 scripts/prepare-github.py
