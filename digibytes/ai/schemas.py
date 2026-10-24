@@ -154,3 +154,47 @@ class SaleProposal:
     def to_dict(self):
         from dataclasses import asdict
         return dict(proposal_type='record_sale', executable=False, **asdict(self))
+
+
+@dataclass(frozen=True)
+class ExpenseProposal:
+    proposal_id: str
+    account_id: int
+    currency: str
+    amount_minor: int
+    account_balance_minor: int
+    projected_account_balance_minor: int
+    description: str
+    state_fingerprint: str
+    operation_fingerprint: str
+    created_at: str
+    expires_at: str
+    status: str = 'pending_review'
+
+    def to_dict(self):
+        from dataclasses import asdict
+        return dict(proposal_type='record_expense', executable=False, **asdict(self))
+
+
+@dataclass(frozen=True)
+class ProductProposal:
+    proposal_id: str
+    action: str
+    product_id: int | None
+    name: str
+    category: str
+    currency: str
+    price_minor: int
+    cost_minor: int
+    stock: int
+    information: str
+    purchase_instructions: str
+    state_fingerprint: str
+    operation_fingerprint: str
+    created_at: str
+    expires_at: str
+    status: str = 'pending_review'
+
+    def to_dict(self):
+        from dataclasses import asdict
+        return dict(proposal_type='inventory_product_' + self.action, executable=False, **asdict(self))

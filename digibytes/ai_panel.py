@@ -24,6 +24,8 @@ from .icons import icon
 from .theme import ACCENT
 from .ai_price_actions import decide_price, price_audit
 from .ai_sale_actions import decide_sale
+from .ai_expense_actions import decide_expense
+from .ai_product_actions import decide_product
 from .ai_chat_view import ChatView
 from .ai.supplier import SupplierTools
 from .quickdigi import QuickDigiClient, SupplierCredentials
@@ -42,6 +44,8 @@ class CopilotPanel(QWidget):
         self.bindings = []
         self.cards = {}
         self.sale_cards = {}
+        self.expense_cards = {}
+        self.product_cards = {}
         self.supplier_cards = {}
         self.margin_cards = {}
         layout = QVBoxLayout(self)
@@ -50,7 +54,7 @@ class CopilotPanel(QWidget):
         self.intro = QLabel()
         self.intro.setWordWrap(True)
         layout.addWidget(self.intro)
-        self.bind(self.intro, 'Analyze your store, prepare sale and price actions, then approve exact changes here. Supplier purchases and transfers are not executed by Copilot.')
+        self.bind(self.intro, 'Analyze your store, prepare expenses, sales and price actions, then approve exact changes here. Supplier purchases and transfers are not executed by Copilot.')
         settings = QWidget()
         form = QFormLayout(settings)
         self.provider = QComboBox()
@@ -183,15 +187,21 @@ class CopilotPanel(QWidget):
         self.question.setPlaceholderText(self.owner.t('Ask about your business or anything else…'))
         self.question.setAccessibleName(self.owner.t('Ask about your business or anything else…'))
         self.setLayoutDirection(self.owner.layoutDirection())
-        if (self.cards or self.sale_cards) and self.session is not None:
+        if (self.cards or self.sale_cards or self.expense_cards or self.product_cards) and self.session is not None:
             identities = tuple(self.cards)
             sale_identities = tuple(self.sale_cards)
+            expense_identities = tuple(self.expense_cards)
+            product_identities = tuple(self.product_cards)
             selected_tab = self.tabs.currentIndex()
             self.clear_cards()
             for identity in identities:
                 self.add_proposal(identity)
             for identity in sale_identities:
                 self.add_sale_proposal(identity)
+            for identity in expense_identities:
+                self.add_expense_proposal(identity)
+            for identity in product_identities:
+                self.add_product_proposal(identity)
             self.tabs.setCurrentIndex(selected_tab)
         if self.session is not None and self.session.copilot.supplier is not None:
             for identity, (text, button) in self.supplier_cards.items():
@@ -227,6 +237,8 @@ class CopilotPanel(QWidget):
     def clear_cards(self):
         self.cards.clear()
         self.sale_cards.clear()
+        self.expense_cards.clear()
+        self.product_cards.clear()
         while self.proposal_layout.count():
             widget = self.proposal_layout.takeAt(0).widget()
             if widget is not None:
@@ -384,6 +396,10 @@ class CopilotPanel(QWidget):
                         self.add_proposal(result.data['proposal_id'])
                     elif result.name == 'prepare_sale':
                         self.add_sale_proposal(result.data['proposal_id'])
+                    elif result.name == 'prepare_expense':
+                        self.add_expense_proposal(result.data['proposal_id'])
+                    elif result.name in ('prepare_product_create', 'prepare_product_update', 'prepare_product_delete'):
+                        self.add_product_proposal(result.data['proposal_id'])
                     elif result.name == 'prepare_supplier_purchase':
                         self.add_supplier_preview(result.data['proposal_id'])
                     elif result.name == 'prepare_supplier_margin_change':
@@ -625,6 +641,184 @@ class CopilotPanel(QWidget):
             status.setText(self.owner.t('Sale decision failed. Check the audit before trying again.'))
         yes.setEnabled(False)
         no.setEnabled(False)
+
+    def expense_proposal_text(self, record):
+        try:
+            account = next(item for item in self.owner.store.accounts() if item['id'] == record.account_id)
+            account_name = account['name']
+        except (StopIteration, KeyError):
+            account_name = self.owner.t('Account') + ' #' + str(record.account_id)
+        return '\n'.join((
+            self.owner.t('Expense') + ': ' + record.description,
+            self.owner.t('Account') + ': ' + account_name,
+            self.owner.t('Account ID') + ': #' + str(record.account_id),
+            self.owner.t('Amount') + ': ' + self.money_text(record.amount_minor, record.currency),
+            self.owner.t('Account balance before recording') + ': ' + self.money_text(record.account_balance_minor, record.currency),
+            self.owner.t('Account balance after recording') + ': ' + self.money_text(record.projected_account_balance_minor, record.currency),
+            self.owner.t('Expires (UTC)') + ': ' + record.expires_at,
+            self.owner.t('Approval records this expense in DigiBytes and reduces its tracked account balance. It does not send money.'),
+        ))
+
+    def add_expense_proposal(self, identity):
+        if identity in self.expense_cards or self.session is None:
+            return
+        record = self.session.copilot.proposals.validate_expense(identity)
+        frame = QFrame()
+        frame.setObjectName('card')
+        layout = QVBoxLayout(frame)
+        text = QLabel(self.expense_proposal_text(record))
+        text.setTextFormat(Qt.TextFormat.PlainText)
+        text.setWordWrap(True)
+        text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(text)
+        status = QLabel(self.owner.t(record.status))
+        layout.addWidget(status)
+        actions = QHBoxLayout()
+        approve = QPushButton(self.owner.t('Confirm and record expense'))
+        reject = QPushButton(self.owner.t('Reject proposal'))
+        approve.clicked.connect(lambda: self.decide_expense_proposal(identity, True))
+        reject.clicked.connect(lambda: self.decide_expense_proposal(identity, False))
+        actions.addWidget(approve)
+        actions.addWidget(reject)
+        layout.addLayout(actions)
+        self.expense_cards[identity] = (status, approve, reject)
+        approve.setEnabled(record.status == 'pending_review')
+        reject.setEnabled(record.status == 'pending_review')
+        self.proposal_layout.addWidget(frame)
+        self.tabs.setCurrentIndex(2)
+
+    def decide_expense_proposal(self, identity, approve):
+        if self.busy or self.closed or self.owner.restoring_data or self.session is None:
+            return
+        card = self.expense_cards.get(identity)
+        if card is None:
+            return
+        status, yes, no = card
+        try:
+            book = self.session.copilot.proposals
+            record = book.validate_expense(identity)
+            if record.status != 'pending_review':
+                raise CopilotError('proposal_closed', 'This expense proposal is stale, expired, or already closed. Request a fresh preview.')
+            if approve:
+                prompt = QMessageBox(self)
+                prompt.setWindowTitle(self.owner.t('Record this expense in DigiBytes?'))
+                prompt.setTextFormat(Qt.TextFormat.PlainText)
+                prompt.setText(self.expense_proposal_text(record))
+                prompt.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+                prompt.button(QMessageBox.StandardButton.Yes).setText(self.owner.t('Confirm and record expense'))
+                prompt.setDefaultButton(QMessageBox.StandardButton.Cancel)
+                if prompt.exec() != QMessageBox.StandardButton.Yes:
+                    return
+            result = decide_expense(self.owner.store, book, identity, record.operation_fingerprint, approve=approve)
+            status.setText(self.owner.t(result['outcome']))
+        except (CopilotError, ValueError) as exc:
+            status.setText(self.owner.t(str(exc)))
+        except Exception:
+            status.setText(self.owner.t('Expense decision failed. Check the audit before trying again.'))
+        yes.setEnabled(False)
+        no.setEnabled(False)
+        self.refresh_audit()
+
+    def product_proposal_text(self, record):
+        lines = [self.owner.t('Product action') + ': ' + self.owner.t(record.action.title())]
+        if record.product_id is not None:
+            try:
+                current = dict(self.owner.store.product(record.product_id))
+            except (ValueError, KeyError):
+                current = None
+            lines.append(self.owner.t('Product ID') + ': #' + str(record.product_id))
+        else:
+            current = None
+        values = (
+            ('Product name', 'name'), ('Category', 'category'), ('Currency', 'currency'),
+            ('Unit sale price', 'price'), ('Unit cost', 'cost'), ('Stock', 'stock'),
+            ('Product information', 'information'), ('How to purchase', 'purchase_instructions'))
+        if record.action == 'update' and current is not None:
+            for label, key in values:
+                old = current.get(key, '')
+                new = getattr(record, {'price': 'price_minor', 'cost': 'cost_minor'}.get(key, key))
+                if key in ('price', 'cost'):
+                    old = self.money_text(old, record.currency)
+                    new = self.money_text(new, record.currency)
+                if old != new:
+                    lines.append(self.owner.t(label) + ': ' + str(old) + ' → ' + str(new))
+        else:
+            for label, key in values:
+                value = getattr(record, {'price': 'price_minor', 'cost': 'cost_minor'}.get(key, key))
+                if key in ('price', 'cost'):
+                    value = self.money_text(value, record.currency)
+                lines.append(self.owner.t(label) + ': ' + str(value))
+        if record.action == 'delete' and current is not None:
+            lines.append(self.owner.t('This permanently removes the product and remaining stock. Transaction history blocks removal.'))
+        lines.extend((self.owner.t('Expires (UTC)') + ': ' + record.expires_at,
+                      self.owner.t('This change is only applied after you approve it in DigiBytes.')))
+        return '\n'.join(lines)
+
+    def add_product_proposal(self, identity):
+        if identity in self.product_cards or self.session is None:
+            return
+        record = self.session.copilot.proposals.validate_product_proposal(identity)
+        frame = QFrame()
+        frame.setObjectName('card')
+        layout = QVBoxLayout(frame)
+        text = QLabel(self.product_proposal_text(record))
+        text.setTextFormat(Qt.TextFormat.PlainText)
+        text.setWordWrap(True)
+        text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(text)
+        status = QLabel(self.owner.t(record.status))
+        layout.addWidget(status)
+        actions = QHBoxLayout()
+        action_label = {'create': 'Approve product creation', 'update': 'Approve product changes',
+                        'delete': 'Permanently remove product'}[record.action]
+        approve = QPushButton(self.owner.t(action_label))
+        reject = QPushButton(self.owner.t('Reject proposal'))
+        approve.clicked.connect(lambda: self.decide_product_proposal(identity, True))
+        reject.clicked.connect(lambda: self.decide_product_proposal(identity, False))
+        actions.addWidget(approve)
+        actions.addWidget(reject)
+        layout.addLayout(actions)
+        self.product_cards[identity] = (status, approve, reject)
+        approve.setEnabled(record.status == 'pending_review')
+        reject.setEnabled(record.status == 'pending_review')
+        self.proposal_layout.addWidget(frame)
+        self.tabs.setCurrentIndex(2)
+
+    def decide_product_proposal(self, identity, approve):
+        if self.busy or self.closed or self.owner.restoring_data or self.session is None:
+            return
+        card = self.product_cards.get(identity)
+        if card is None:
+            return
+        status, yes, no = card
+        try:
+            book = self.session.copilot.proposals
+            record = book.validate_product_proposal(identity)
+            if record.status != 'pending_review':
+                raise CopilotError('proposal_closed', 'This product proposal is stale, expired, or already closed. Prepare a fresh preview.')
+            if approve:
+                prompt = QMessageBox(self)
+                prompt.setWindowTitle(self.owner.t('Apply this product change?'))
+                prompt.setTextFormat(Qt.TextFormat.PlainText)
+                prompt.setText(self.product_proposal_text(record))
+                prompt.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+                prompt.button(QMessageBox.StandardButton.Yes).setText(self.owner.t(
+                    {'create': 'Create product', 'update': 'Apply product changes',
+                     'delete': 'Permanently remove product'}[record.action]))
+                prompt.setDefaultButton(QMessageBox.StandardButton.Cancel)
+                if prompt.exec() != QMessageBox.StandardButton.Yes:
+                    return
+            result = decide_product(self.owner.store, book, identity, record.operation_fingerprint, approve=approve)
+            status.setText(self.owner.t(result['outcome']))
+            if approve:
+                self.owner.show_page('Inventory')
+        except (CopilotError, ValueError) as exc:
+            status.setText(self.owner.t(str(exc)))
+        except Exception:
+            status.setText(self.owner.t('Product decision failed. Check the audit before trying again.'))
+        yes.setEnabled(False)
+        no.setEnabled(False)
+        self.refresh_audit()
 
     def margin_proposal_text(self, record):
         current_label = 'Current saved margin' if record.current_margin_saved else 'Current automatic margin'

@@ -9,7 +9,7 @@ from .schemas import CopilotError
 
 
 READ_COLUMNS = {
-    'products': frozenset(('id', 'name', 'category', 'currency', 'price', 'cost', 'stock', 'low_stock')),
+    'products': frozenset(('id', 'name', 'category', 'currency', 'price', 'cost', 'stock', 'low_stock', 'information', 'purchase_instructions')),
     'accounts': frozenset(('id', 'name', 'currency', 'balance', 'active')),
     'transactions': frozenset(('id', 'created', 'kind', 'account_id', 'product_id', 'quantity', 'amount', 'cost', 'fee')),
     'settings': frozenset(('key', 'value')),
@@ -76,6 +76,20 @@ class ReadSnapshot:
         if row['currency'] not in ('USD', 'DZD') or any(type(row[k]) is not int or row[k] < 0 for k in ('price', 'cost')):
             raise CopilotError('invalid_ledger_data', 'The product has unsupported pricing values.')
         return row
+
+    def inventory_product(self, product_id):
+        rows = self.rows('''SELECT id,name,category,currency,price,cost,stock,low_stock,information,purchase_instructions
+            FROM products WHERE id=?''', (product_id,))
+        if not rows:
+            raise CopilotError('product_not_found', 'The product does not exist in this ledger.')
+        row = rows[0]
+        if (row['currency'] not in ('USD', 'DZD') or
+                any(type(row[key]) is not int or row[key] < 0 for key in ('price', 'cost', 'stock', 'low_stock'))):
+            raise CopilotError('invalid_ledger_data', 'The product has unsupported inventory values.')
+        return row
+
+    def product_has_transactions(self, product_id):
+        return bool(self.rows('SELECT id FROM transactions WHERE product_id=? LIMIT 1', (product_id,)))
 
     def sale_product(self, product_id):
         rows = self.rows('SELECT id,name,currency,price,cost,stock FROM products WHERE id=?', (product_id,))

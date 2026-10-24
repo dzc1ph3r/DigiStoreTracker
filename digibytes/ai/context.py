@@ -61,7 +61,8 @@ def permitted_tools(policy, locality, consent):
     if policy.allow_balances and (locality == Locality.LOCAL or consent.balances):
         names.add('get_account_balances')
     if policy.allow_drafts and (locality == Locality.LOCAL or consent.drafts):
-        names.update(('prepare_price_change', 'prepare_sale'))
+        names.update(('prepare_price_change', 'prepare_sale', 'prepare_expense', 'prepare_product_create',
+                      'prepare_product_update', 'prepare_product_delete'))
     if policy.allow_supplier and (locality == Locality.LOCAL or consent.supplier):
         names.update(('search_supplier_catalog', 'prepare_supplier_purchase', 'prepare_supplier_margin_change'))
     return frozenset(names)
@@ -119,6 +120,13 @@ def model_tool_result(result: ToolResult, policy: Policy, locality: Locality, co
         projected.update(_pick(data, ('proposal_type', 'proposal_id', 'product_id', 'product_name', 'account_id', 'currency',
             'quantity', 'stock_at_preview', 'unit_price_minor', 'fee_minor', 'total_minor', 'cogs_minor',
             'recorded_margin_minor', 'account_balance_minor', 'projected_account_balance_minor', 'expires_at', 'status', 'executable')))
+    if result.name == 'prepare_expense':
+        projected.update(_pick(data, ('proposal_type', 'proposal_id', 'account_id', 'currency', 'amount_minor',
+            'account_balance_minor', 'projected_account_balance_minor', 'description', 'expires_at', 'status', 'executable')))
+    if result.name in ('prepare_product_create', 'prepare_product_update', 'prepare_product_delete'):
+        projected.update(_pick(data, ('proposal_type', 'proposal_id', 'action', 'product_id', 'name', 'category',
+            'currency', 'price_minor', 'cost_minor', 'stock', 'information', 'purchase_instructions',
+            'expires_at', 'status', 'executable')))
     if 'evidence' in data:
         projected['evidence'] = _pick(data['evidence'], ('matched_transactions', 'active_only', 'setting'))
         projected['evidence']['tables'] = [name for name in data['evidence'].get('tables', [])

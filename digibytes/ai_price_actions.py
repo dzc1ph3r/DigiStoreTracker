@@ -57,9 +57,13 @@ def price_audit(store):
     """Bounded UI-only audit view for Copilot's ledger actions."""
     import json
     from .ai_sale_actions import AUDIT_PREFIX as SALE_AUDIT_PREFIX
+    from .ai_expense_actions import AUDIT_PREFIX as EXPENSE_AUDIT_PREFIX
+    from .ai_product_actions import AUDIT_PREFIX as PRODUCT_AUDIT_PREFIX
     rows = store.db.execute("""SELECT value FROM settings
-        WHERE (substr(key,1,?)=? OR substr(key,1,?)=?) ORDER BY rowid DESC LIMIT 100""",
-        (len(AUDIT_PREFIX), AUDIT_PREFIX, len(SALE_AUDIT_PREFIX), SALE_AUDIT_PREFIX)).fetchall()
+        WHERE (substr(key,1,?)=? OR substr(key,1,?)=? OR substr(key,1,?)=? OR substr(key,1,?)=?) ORDER BY rowid DESC LIMIT 100""",
+        (len(AUDIT_PREFIX), AUDIT_PREFIX, len(SALE_AUDIT_PREFIX), SALE_AUDIT_PREFIX,
+         len(EXPENSE_AUDIT_PREFIX), EXPENSE_AUDIT_PREFIX,
+         len(PRODUCT_AUDIT_PREFIX), PRODUCT_AUDIT_PREFIX)).fetchall()
     records = []
     for row in rows:
         try:
