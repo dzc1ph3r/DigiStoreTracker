@@ -1,0 +1,54 @@
+name: Build Android app
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.38.2'
+          channel: stable
+          cache: true
+      - uses: android-actions/setup-android@v3
+      - name: Stage shared backend
+        run: python scripts/stage-mobile-backend.py
+      - name: Verify shared backend
+        run: python -m unittest tests/test_mobile_bridge.py tests/test_store.py tests/test_sql_backup.py tests/test_product_csv.py tests/test_rates.py -v
+      - name: Resolve dependencies
+        working-directory: mobile
+        run: flutter pub get
+      - name: Analyze and test UI
+        working-directory: mobile
+        run: |
+          flutter analyze
+          flutter test
+      - name: Build installable debug APK
+        working-directory: mobile
+        run: flutter build apk --debug --target-platform android-arm64,android-x64
+      - name: Test native file security
+        working-directory: mobile/android
+        run: ./gradlew testDebugUnitTest
+      - name: Print OAuth signing fingerprint
+        working-directory: mobile/android
+        run: ./gradlew signingReport
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DigiBytes-Android-debug
+          path: mobile/build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
