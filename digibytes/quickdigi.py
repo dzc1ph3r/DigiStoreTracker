@@ -5,9 +5,11 @@ Never include credentials or arbitrary upstream error bodies in exceptions.
 """
 
 import json
+import os
 import re
 import threading
 import time
+from pathlib import Path
 from collections import deque
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -186,6 +188,20 @@ class SupplierCredentials:
             raise SupplierError(STORAGE_ERROR) from None
 
     def get(self):
+        # Headless systemd services have no interactive Secret Service session.
+        # systemd can expose a root-protected LoadCredential file through this
+        # directory without putting the supplier key in the unit or database.
+        credentials_dir = os.environ.get('CREDENTIALS_DIRECTORY')
+        if credentials_dir:
+            credential = Path(credentials_dir) / 'quickdigi-api-key'
+            try:
+                with credential.open('r', encoding='utf-8') as stream:
+                    value = stream.read(4097)
+            except OSError:
+                raise SupplierError('QuickDigi systemd credential is unavailable.') from None
+            if len(value) > 4096:
+                raise SupplierError('QuickDigi systemd credential is invalid.')
+            return normalize_key(value)
         return self._call('get_password')
 
     def set(self, value):
